@@ -1,0 +1,54 @@
+{
+  "hardware": {
+    "host": "mm4 (Mac Mini)",
+    "cpu": "Apple M4",
+    "arch": "arm64"
+  },
+  "stata_version": "StataNow SE + reghdfe 6.13.1 (10Jan2026) + ftools 2.50.0 (09Jan2026)",
+  "footprints": {
+    "raw_arm64_bytes": 16636,
+    "raw_arm64_kib": 16.25,
+    "statanow_app_mib": 2594,
+    "footprint_ratio": 163501.0
+  },
+  "workloads_mm4_m4": {
+    "portwatch_80k": {
+      "rows": 80332,
+      "g1": 28,
+      "g2": 2869,
+      "g_cl": 2660,
+      "raw_arm64_ms": 9.64,
+      "raw_arm64_rss_mib": 10.77,
+      "stata_batch_ms": 433.39,
+      "stata_batch_rss_mib": 80.06,
+      "stata_compute_only_ms": 180.0,
+      "speedup_vs_stata_batch": 44.96,
+      "speedup_vs_stata_compute_only": 18.67,
+      "max_abs_err_vs_stata_all_metrics": 4.97e-10
+    },
+    "panel_1m_15k_fe": {
+      "rows": 1000000,
+      "g1": 10000,
+      "g2": 5000,
+      "g_cl": 2000,
+      "raw_arm64_ms": 110.43,
+      "raw_arm64_rss_mib": 117.14,
+      "stata_batch_ms": 2949.29,
+      "stata_batch_rss_mib": 478.98,
+      "stata_compute_only_ms": 2692.0,
+      "speedup_vs_stata_batch": 26.71,
+      "speedup_vs_stata_compute_only": 24.38
+    },
+    "edge_singletons_disconnected": {
+      "rows_input": 704,
+      "rows_kept": 700,
+      "dropped_singletons": 4,
+      "components": 2,
+      "stata_iid_df_a": 51,
+      "stata_iid_df_r": 644,
+      "silicon_df_a": 51,
+      "pyfixest_0701_df_a": 52,
+      "note": "Raw ARM64 Union-Find matches real Stata reghdfe 6.13.1 exact df_a=51 (dof=644) to all 9 printed decimals on SE_IID and SE_CRV1, whereas pyfixest 0.70.1 uses heuristic df_a=52 (dof=643)."
+    }
+  }
+}
