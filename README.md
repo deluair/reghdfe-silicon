@@ -5,7 +5,7 @@
 **Stata's `reghdfe` in Pure Raw ARM64 Machine Code — Zero Compiler, Zero `libc`, Zero `libm`, `16.25 KiB`**
 
 [![Architecture](https://img.shields.io/badge/ISA-Apple%20Silicon%20ARM64%20%2B%20NEON-0F6B5E?style=flat-square)](#5-inside-the-16636-byte-binary-raw-hex-mach-o--live-disassembly)
-[![Binary Size](https://img.shields.io/badge/Executable-16.25%20KiB%20(1%2C352%20instrs)-C78B2B?style=flat-square)](#5-inside-the-16636-byte-binary-raw-hex-mach-o--live-disassembly)
+[![Binary Size](https://img.shields.io/badge/Executable-16.25%20KiB%20(1%2C608%20instrs)-C78B2B?style=flat-square)](#5-inside-the-16636-byte-binary-raw-hex-mach-o--live-disassembly)
 [![Stata Parity](https://img.shields.io/badge/StataNow%20reghdfe%206.13.1-Exact%209--Decimal%20Match-1E2924?style=flat-square)](#3-bit-for-bit-verification-against-actual-stata-reghdfe-v6131)
 [![Speedup](https://img.shields.io/badge/vs.%20StataNow%20SE-26.7%C3%97%E2%80%9345.0%C3%97%20Faster-B84A39?style=flat-square)](#1-headline-benchmarks-actual-statanow-se-vs-raw-arm64-silicon)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4C6A78?style=flat-square)](LICENSE)
@@ -16,7 +16,7 @@
 
 **What happens when you compile applied econometrics' most widely used fixed-effects estimator—Sergio Correia's Stata `reghdfe`—straight from specification to raw 32-bit ARM64 machine code?**
 
-No Stata (`2,594 MiB`). No `pyfixest` (`138.6 MiB` / 52 Python packages). No `clang`, `as`, `ld`, `codesign`, `libc`, or `libm`. Just **one `16,636-byte` (`16.25 KiB`) standalone Apple Silicon Mach-O executable** (`1,352` raw AArch64 + 128-bit NEON FP64 instruction words, signed inline with raw SHA-256 `LC_CODE_SIGNATURE` bytes) that:
+No Stata (`2,594 MiB`). No `pyfixest` (`138.6 MiB` / 52 Python packages). No `clang`, `as`, `ld`, `codesign`, `libc`, or `libm`. Just **one `16,636-byte` (`16.25 KiB`) standalone Apple Silicon Mach-O executable** (`1,608` raw AArch64 + 128-bit NEON FP64 instruction words, signed inline with raw SHA-256 `LC_CODE_SIGNATURE` bytes) that:
 
 - Runs **`45.0×` faster than actual StataNow SE `reghdfe v6.13.1`** (`18.7×` faster even against Stata's compute-only timer with `.dta` already loaded in RAM) on **80,332 real IMF PortWatch daily maritime transits** (`2,897` absorbed fixed effects, `2,660` CRV1 clusters).
 - Runs **`26.7×` faster than actual StataNow SE** (`24.4×` faster than compute-only) and **`8.6×` faster than `pyfixest`** on a **1,000,000-row × 15,000-FE panel** (`110.4 ms` vs `2,949.3 ms` on Apple M4; `91.9 ms` vs `791.2 ms` on Apple M5).
@@ -38,9 +38,9 @@ reghdfe y x0 x1 x2 x3 x4, absorb(fe1 fe2) vce(cluster cl)
 ## Contents
 
 1. [Headline Benchmarks: Actual StataNow SE vs. Raw ARM64 Silicon](#1-headline-benchmarks-actual-statanow-se-vs-raw-arm64-silicon)
-2. [How the 1,352-Instruction Estimator Works (End-to-End Architecture)](#2-how-the-1352-instruction-estimator-works-end-to-end-architecture)
+2. [How the 1,608-Instruction Estimator Works (End-to-End Architecture)](#2-how-the-1608-instruction-estimator-works-end-to-end-architecture)
 3. [Bit-for-Bit Verification Against Actual Stata `reghdfe v6.13.1`](#3-bit-for-bit-verification-against-actual-stata-reghdfe-v6131)
-4. [4-Way Apple M5 Comparison (`Raw ARM64` vs. `clang -O3` vs. `pyfixest` vs. `scipy.sparse`)](#4-4-way-apple-m5-comparison-raw-arm64-vs-clang--o3-vs-pyfixest-vs-scipysparse)
+4. [4-Way Apple M5 Comparison & Apple M5 Max Symmetric Audit Receipt (Dec 25, 2026)](#4-4-way-apple-m5-comparison--apple-m5-max-symmetric-audit-receipt-dec-25-2026)
 5. [Inside the `16,636-Byte` Binary: Raw Hex, Mach-O & Live Disassembly](#5-inside-the-16636-byte-binary-raw-hex-mach-o--live-disassembly)
 6. [Real Economic Application: IMF PortWatch Global Chokepoints](#6-real-economic-application-imf-portwatch-global-chokepoints)
 7. [Honest Scope & Engineering Trade-Offs](#7-honest-scope--engineering-trade-offs)
@@ -65,28 +65,28 @@ Measured head-to-head on the **exact same Apple M4 Mac Mini (`arm64`)** against 
 
 ---
 
-## 2. How the 1,352-Instruction Estimator Works (End-to-End Architecture)
+## 2. How the 1,608-Instruction Estimator Works (End-to-End Architecture)
 
 ```mermaid
 flowchart LR
     A["C2SHDF01 Binary<br/>(y, X, fe1, fe2, cl)"] -->|"XNU svc #0x80<br/>open + mmap"| B["Stage 1: Iterative<br/>Singleton Drop<br/>(Correia 2015)"]
     B --> C["Stage 2: Union-Find<br/>Connected Components<br/>df_a = G1 + G2 - C"]
     C --> D["Stage 3: Nested-FE<br/>Cluster Check<br/>(df_a_non_nested)"]
-    D --> E["Stage 4: FWL Alternating<br/>Projections (MAP)<br/>tol < 1e-11"]
-    E --> F["Stage 5: 4-Wide NEON<br/>fmla.2d Gram Matrix +<br/>Gauss-Jordan (X'X)^-1"]
-    F --> G["Stage 6: IID, HC1 &<br/>Stata CRV1 Sandwich +<br/>Raw udiv/msub stdout"]
+    D --> E["Stage 4: Column-Outer<br/>FWL MAP Demeaning<br/>tol < 1e-11"]
+    E --> F["Stage 5: 8-Wide NEON<br/>fmla.2d Gram Matrix +<br/>Gauss-Jordan (X'X)^-1"]
+    F --> G["Stage 6: Streaming NEON<br/>IID, HC1 & CRV1 Sandwich +<br/>Raw udiv/msub stdout"]
 ```
 
 Every stage runs in pure raw ARM64 machine code emitted by `silicon/kernel_reghdfe.py` (supporting arbitrary $N$, $1 \le K \le 16$, and arbitrary $G_1, G_2, G_{\text{cl}}$):
 
 1. **Zero-`libc` XNU Kernel I/O & Memory:** Reads the 48-byte `C2SHDF01` header (`SYS_open=5`, `SYS_read=3`), maps the column-major dataset read-only (`SYS_mmap=197`), and allocates one page-aligned anonymous scratch slab (`MAP_PRIVATE | MAP_ANON`) for all working arrays.
-2. **Iterative Cascading Singleton Dropping (Correia 2015):** Maintains a byte mask `active[0..N-1]` and loops counting active group frequencies into `cnt1[G1]` and `cnt2[G2]`, dropping any observation with `cnt1[fe1[i]] <= 1` or `cnt2[fe2[i]] <= 1` until a pass drops zero rows. Compacts surviving $N_{\text{eff}}$ rows into contiguous column-major memory and computes $\text{TSS}_{\text{full}} = \sum_i (y_i - \bar{y})^2$ prior to demeaning.
+2. **Iterative Cascading Singleton Dropping (Correia 2015):** Maintains a byte mask `active[0..N-1]` and loops counting active group frequencies into `cnt1[G1]` and `cnt2[G2]`, dropping any observation with `cnt1[fe1[i]] <= 1` or `cnt2[fe2[i]] <= 1` until a pass drops zero rows. Compacts surviving $N_{\text{eff}}$ rows into contiguous column-major memory (zero-copying read-only FE/cluster arrays when $N_{\text{dropped}} = 0$) and computes $\text{TSS}_{\text{full}} = \sum_i (y_i - \bar{y})^2$ via 8-wide NEON FP64 prior to demeaning.
 3. **Exact Bipartite Graph Connected Components (Raw ARM64 Union-Find):** Runs Disjoint Set Union with path-halving (`parent[x] = parent[parent[x]]`) across all active edges $(\text{fe1}_i, G_1 + \text{fe2}_i)$ to compute the exact number of connected components $C$ and exact dummy-matrix rank:
    $$\text{df}_a = \operatorname{rank}([D_1, D_2]) = G_{1,\text{active}} + G_{2,\text{active}} - C$$
 4. **Exact Nested-FE Detection for Stata CRV1:** Verifies whether every active level of `fe1` or `fe2` maps uniquely to a single cluster ID in `cl`, yielding exact $\text{df}_{a,\text{non-nested}}$ for Stata's finite-sample clustered variance denominator.
-5. **Frisch-Waugh-Lovell (FWL) Alternating Projections (MAP):** Sweeps `fe1` and `fe2` group means across all $K+1$ demeaned columns $(\tilde{y}, \tilde{X}_0, \dots, \tilde{X}_{K-1})$ until $\max_g |\bar{z}_g| < 10^{-11}$ (capped at 500 iterations).
-6. **4-Wide Unrolled NEON 128-bit FP64 SIMD Gram Matrix & Gauss-Jordan Inversion:** Computes $\tilde{X}'\tilde{X}$ and $\tilde{X}'\tilde{y}$ using dual-accumulator `ldr q` + `fmla.2d` (`v0`, `v1`, four FP64 lanes per loop iteration with 2-lane and 1-lane tails), inverts $[\tilde{X}'\tilde{X} \mid I_K]$ via partial-pivot Gauss-Jordan elimination, and computes $\hat{\beta} = (\tilde{X}'\tilde{X})^{-1}\tilde{X}'\tilde{y}$.
-7. **All Three Stata VCE Estimators in One Pass:**
+5. **Column-Outer Frisch-Waugh-Lovell (FWL) Alternating Projections (MAP):** Demeans each column $(\tilde{y}, \tilde{X}_0, \dots, \tilde{X}_{K-1})$ to convergence ($\max_g |\bar{z}_g| < 10^{-11}$, capped at 500 iterations) before advancing to the next column so the active column stays L2-cache resident, using 4×-unrolled bottom-tested gather/scatter sweeps and branchless `fmaxnm`.
+6. **8-Wide (4-Accumulator) NEON 128-bit FP64 SIMD Gram Matrix & Gauss-Jordan Inversion:** Computes $\tilde{X}'\tilde{X}$ and $\tilde{X}'\tilde{y}$ using `movi.2d #0` zero-idiom accumulators (`v0, v1, v6, v7`), `ldp q`, and `fmla.2d` (8 FP64 elements / 64 bytes per iteration with 4/2/1 tails), inverts $[\tilde{X}'\tilde{X} \mid I_K]$ via partial-pivot Gauss-Jordan elimination, and computes $\hat{\beta} = (\tilde{X}'\tilde{X})^{-1}\tilde{X}'\tilde{y}$.
+7. **All Three Stata VCE Estimators via Streaming NEON Passes:** Computes $e = \tilde{y} - \tilde{X}\hat{\beta}$ in-place via 8-wide NEON `fmls.2d`, forms score columns $e \odot \tilde{X}_k$ via `fmul.2d`, reuses `_dot_neon` for $M_{\text{HC1}}$ and column-major $M_{\text{CRV1}} = U'U$, and emits:
    - **IID:** $\widehat{\text{SE}}_{\text{IID},k} = \sqrt{[(\tilde{X}'\tilde{X})^{-1}]_{kk} \cdot \frac{\text{RSS}}{N_{\text{eff}} - K - \text{df}_a}}$
    - **HC1 (`vce(robust)`):** $\widehat{\text{SE}}_{\text{HC1},k} = \sqrt{\frac{N_{\text{eff}}}{N_{\text{eff}} - K - \text{df}_a} \cdot [(\tilde{X}'\tilde{X})^{-1}(\sum_i e_i^2 \tilde{x}_i \tilde{x}_i')(\tilde{X}'\tilde{X})^{-1}]_{kk}}$
    - **CRV1 (`vce(cluster cl)`):** Aggregates cluster score vectors $u_g = \sum_{i \in g} e_i \tilde{x}_i$, forms $M = U'U$, and applies Stata's exact small-sample correction:
@@ -132,25 +132,40 @@ Because `silicon_reghdfe` runs exact graph Union-Find in raw ARM64 (`N_COMPONENT
 
 ---
 
-## 4. 4-Way Apple M5 Comparison (`Raw ARM64` vs. `clang -O3` vs. `pyfixest` vs. `scipy.sparse`)
+## 4. 4-Way Apple M5 Comparison & Apple M5 Max Symmetric Audit Receipt (Dec 25, 2026)
 
-Measured end-to-end on **Apple M5 (`24 GB`, macOS 27.3.1)** via `benchmarks/run_benchmarks.py` using `/usr/bin/time -l` (direct Python interpreters with zero `uv` wrapper overhead; full JSON in `benchmarks/results_apple_m5.json`):
+Measured end-to-end on **Apple M5 (`24 GB`, macOS 27.3.1, Dec 24, 2026)** via `benchmarks/run_benchmarks.py` using `/usr/bin/time -l` (direct Python interpreters with zero `uv` wrapper overhead; full JSON in `benchmarks/results_apple_m5.json`):
 
 ![4-Way Apple M5 Latency](assets/benchmark_speedup.png)
 
 ![Deployable Footprint and Peak RAM](assets/footprint_vs_rss.png)
 
-| Workload (Apple M5) | Raw ARM64 (`16.25 KiB`) | C `-O3 -mcpu=native` (`34.9 KiB`) | Python `scipy.sparse` (`87.2 MiB`) | Python `pyfixest 0.70.1` (`138.6 MiB`) |
+| Workload (Apple M5, Dec 24, 2026) | Raw ARM64 (`16.25 KiB`) | C `-O3 -mcpu=native` (`34.9 KiB`) | Python `scipy.sparse` (`87.2 MiB`) | Python `pyfixest 0.70.1` (`138.6 MiB`) |
 |---|---:|---:|---:|---:|
 | **A. Real IMF PortWatch 80k**<br>`80,332` rows · `2,897` FEs · `2,660` clusters | **7.50 ms**<br>*(10.8 MiB)* | 8.89 ms<br>*(1.19× slower · 10.9 MiB)* | 134.01 ms<br>*(17.9× slower · 80.4 MiB)* | 613.03 ms<br>*(81.7× slower · 227.5 MiB)* |
 | **B. 1M-Row × 15,000-FE Panel**<br>`1,000,000` rows · `10k × 5k` FEs · `2,000` clusters | **91.85 ms**<br>*(117.2 MiB)* | 89.53 ms<br>*(0.97× · 124.8 MiB)* | 677.66 ms<br>*(7.4× slower · 425.2 MiB)* | 791.18 ms<br>*(8.6× slower · 857.2 MiB)* |
 | **Deployable Disk Footprint** | **16.25 KiB** *(1×)* | 34.9 KiB *(2.1×)* | 87.2 MiB *(5,495×)* | 138.6 MiB *(8,737×)* |
 
+### Apple M5 Max Symmetric Audit Receipt (Dec 25, 2026)
+
+Audited symmetrically on **Apple M5 Max (`36 GB`, macOS 27.3, Apple clang `21.0.0`, `clang -O3 -mcpu=native -lm`, strict IEEE-754 — zero `-ffast-math`)** using interleaved alternating median trials:
+
+- **ARM64 kernel fixes (`silicon/arm64.py`, `silicon/kernel_reghdfe.py`):** Replaced Apple Silicon non-zero-idiom `eor.16b v,v,v` clears in `_dot_neon` with `movi.2d #0` (verified zero `eor.16b` in `otool -tv`), eliminated top-tested 2-branch loops across Stages 1–6, switched Stage 4 MAP demeaning to column-outer order (keeping each 8 MB column L2-resident), unrolled `_map_sweep` 4× with branchless `fmaxnm`, upgraded `_dot_neon` to 4 accumulators (8 FP64 / 64 B per iter via `ldp q` + `fmla.2d`), and replaced row-strided Stage 6 with streaming NEON `fmls.2d`/`fmul.2d` + zero-copy FE/cluster pointers when `N_dropped == 0`. Total executable remains **exactly `16,636 B` (`16.25 KiB`)**.
+- **C baseline symmetric fixes (`baselines/c/reghdfe.c`):** Added `restrict` qualifiers across hot functions, replaced 60 MB `fread` + `memcpy` double-copy with POSIX `mmap(PROT_READ)` (zero-copy FE/cluster arrays when `N_dropped == 0`), removed 3 redundant `remap_ids` scatter passes, added portable strict-IEEE-754 8-accumulator `dot_f64` (compiles under `-O3 -mcpu=native` to 4-acc `movi.2d` + `ldp q` + `fmla.2d`), and aligned Stage 6 to streaming passes.
+
+| Workload (Apple M5 Max, Interleaved Median, Dec 25, 2026) | Pre-Audit ARM64 / C (`C/ARM64`) | Post-Audit Raw ARM64 (`16.25 KiB`) | Post-Audit C `-O3 -mcpu=native` (`50.57 KiB`) | Symmetric Parity (`C / ARM64`) | Max `\|ARM64 - C\|` |
+|---|---:|---:|---:|---:|---:|
+| **A. Real IMF PortWatch 80k** (`n = 25` interleaved)<br>`80,332` rows · `2,897` FEs · `2,660` clusters | `7.372` / `8.756 ms` (`1.188×`) | **7.260 ms**<br>*(min 6.939 · 10.1 MiB)* | **7.240 ms**<br>*(min 6.888 · 10.2 MiB)* | **0.997×** | `4.97e-10` |
+| **B. 1M-Row × 15,000-FE Panel** (`n = 15` interleaved)<br>`1,000,000` rows · `10k × 5k` FEs · `2,000` clusters | `87.352` / `84.676 ms` (`0.969×`) | **60.926 ms** *(-30.3%)*<br>*(min 60.679 · 106.0 MiB)* | **60.740 ms** *(-28.3%)*<br>*(min 60.528 · 105.8 MiB)* | **0.997×** | `4.72e-10` |
+| **C. Cascading Singletons Edge** (`n = 25` interleaved)<br>`704 -> 700` rows · `4` drops · `2` components | `1.945` / `1.899 ms` (`0.976×`) | **1.837 ms**<br>*(min 1.544 · 1.6 MiB)* | **1.758 ms**<br>*(min 1.620 · 1.7 MiB)* | **0.957×** *(spawn-bound)* | `4.71e-10` |
+
+> Both implementations improved by **~28%–30%** on the 1M-row panel (`87.35 -> 60.93 ms` for ARM64; `84.68 -> 60.74 ms` for C) while cutting Peak RSS by `11–19 MiB` and converging to **`0.997×` symmetric parity** (within `0.3%` across both 80k and 1M workloads) under strict IEEE-754 arithmetic with `scripts/verify.sh` 100% PASS.
+
 ---
 
 ## 5. Inside the `16,636-Byte` Binary: Raw Hex, Mach-O & Live Disassembly
 
-`silicon/macho.py` emits a spec-compliant Apple Silicon Mach-O 64-bit executable directly from raw bytes: one 16 KiB VM page (`0x0000..0x3FFF`) holding the Mach-O header, 10 load commands, `1,352` raw 32-bit AArch64 words (`5,408 B` in `__TEXT,__text`), and `232 B` of FP64/string constants (`__TEXT,__const`), followed by a `252 B` embedded **SHA-256 `CS_CodeDirectory` (`v=20400`, `flags=0x20002`)** in `__LINKEDIT`.
+`silicon/macho.py` emits a spec-compliant Apple Silicon Mach-O 64-bit executable directly from raw bytes: one 16 KiB VM page (`0x0000..0x3FFF`) holding the Mach-O header, 10 load commands, `1,608` raw 32-bit AArch64 words (`6,432 B` in `__TEXT,__text`), and `232 B` of FP64/string constants (`__TEXT,__const`), followed by a `252 B` embedded **SHA-256 `CS_CodeDirectory` (`v=20400`, `flags=0x20002`)** in `__LINKEDIT`.
 
 > **Note on `otool -L`:** macOS ARM64 requires every executable to declare `/usr/lib/dyld` and `/usr/lib/libSystem.B.dylib` in its Mach-O header so XNU's loader will launch it. Inside `__text`, `silicon_reghdfe` contains **zero `libc` stubs, zero GOT/PLT entries, and zero external library calls**—every OS interaction traps directly via `svc #0x80`.
 
@@ -174,20 +189,30 @@ Measured end-to-end on **Apple M5 (`24 GB`, macOS 27.3.1)** via `benchmarks/run_
   0xD4001001      |  0000000100001030  svc   #0x80                 ; open file directly
 ```
 
-### Actual 4-Wide Unrolled NEON 128-bit FP64 Dot-Product Loop (`otool -tv build/silicon_reghdfe`)
+### Actual 8-Wide (4-Accumulator) NEON 128-bit FP64 Dot-Product Loop (`otool -tv build/silicon_reghdfe`)
 
 ```asm
-0000000100002174  lsr     x9, x2, #2           ; N_eff / 4 quad-FP64 iterations
-0000000100002178  cbz     x9, 0x1000021a0
-000000010000217c  ldr     q2, [x0], #0x10      ; load 2x FP64 from column A
-0000000100002180  ldr     q3, [x1], #0x10      ; load 2x FP64 from column B
-0000000100002184  ldr     q4, [x0], #0x10      ; unrolled pair 2 (column A)
-0000000100002188  ldr     q5, [x1], #0x10      ; unrolled pair 2 (column B)
-000000010000218c  fmla.2d v0, v2, v3           ; 128-bit NEON FP64 FMA (acc 0)
-0000000100002190  fmla.2d v1, v4, v5           ; 128-bit NEON FP64 FMA (acc 1)
-0000000100002194  subs    x9, x9, #0x1
-0000000100002198  b.ne    0x10000217c
-000000010000219c  fadd.2d v0, v0, v1           ; reduce dual accumulators
+0000000100002498  movi.2d v0, #0000000000000000 ; Apple Silicon zero-idiom clear (no eor.16b stall)
+000000010000249c  movi.2d v1, #0000000000000000
+00000001000024a0  movi.2d v6, #0000000000000000
+00000001000024a4  movi.2d v7, #0000000000000000
+00000001000024a8  lsr     x9, x2, #3            ; N_eff / 8 (64 bytes = 1 cache line per iter)
+00000001000024ac  cbz     x9, 0x1000024ec
+00000001000024b0  ldp     q2, q3, [x0]          ; load 4x FP64 from column A
+00000001000024b4  ldp     q4, q5, [x1]          ; load 4x FP64 from column B
+00000001000024b8  fmla.2d v0, v2, v4            ; 128-bit NEON FP64 FMA (acc 0)
+00000001000024bc  fmla.2d v1, v3, v5            ; 128-bit NEON FP64 FMA (acc 1)
+00000001000024c0  ldp     q16, q17, [x0, #0x20] ; load next 4x FP64 from column A
+00000001000024c4  ldp     q18, q19, [x1, #0x20] ; load next 4x FP64 from column B
+00000001000024c8  fmla.2d v6, v16, v18          ; 128-bit NEON FP64 FMA (acc 2)
+00000001000024cc  fmla.2d v7, v17, v19          ; 128-bit NEON FP64 FMA (acc 3)
+00000001000024d0  add     x0, x0, #0x40
+00000001000024d4  add     x1, x1, #0x40
+00000001000024d8  subs    x9, x9, #0x1
+00000001000024dc  b.ne    0x1000024b0
+00000001000024e0  fadd.2d v0, v0, v1            ; pairwise reduction across 4 accumulators
+00000001000024e4  fadd.2d v6, v6, v7
+00000001000024e8  fadd.2d v0, v0, v6
 ```
 
 ---
@@ -275,7 +300,7 @@ reghdfe-silicon/
 │   ├── arm64.py                       # Two-pass 32-bit AArch64 + NEON + uint32 gather encoder
 │   ├── macho.py                       # Raw Mach-O 64-bit + inline SHA-256 LC_CODE_SIGNATURE
 │   ├── runtime_helpers.py             # Direct XNU svc #0x80 syscalls & zero-libc FP64 formatter
-│   └── kernel_reghdfe.py              # Complete 2-way HDFE + Union-Find + CRV1 emitter (1,352 instrs)
+│   └── kernel_reghdfe.py              # Complete 2-way HDFE + Union-Find + CRV1 emitter (1,608 instrs)
 ├── data/
 │   ├── portwatch_hdfe_80k.bin         # 80,332 real IMF PortWatch transits (4.82 MB)
 │   ├── edge_singletons_components.bin # 4-step cascading singletons + 2-component fixture
@@ -305,4 +330,4 @@ reghdfe-silicon/
 
 ---
 
-*Built and verified on Apple M4 & Apple M5 (`arm64`) by Md Deluair Hossen. MIT License.*
+*Built and verified on Apple M4, Apple M5 & Apple M5 Max (`arm64`) by Md Deluair Hossen. MIT License.*

@@ -1,9 +1,12 @@
+#include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define HDR_SIZE 48
 #define MAP_TOL 1e-11
@@ -26,7 +29,7 @@ static void *xcalloc(size_t count, size_t size) {
     return p;
 }
 
-static uint64_t uf_find(uint64_t *parent, uint64_t x) {
+static uint32_t uf_find(uint32_t *restrict parent, uint32_t x) {
     while (parent[x] != x) {
         parent[x] = parent[parent[x]];
         x = parent[x];
@@ -34,21 +37,49 @@ static uint64_t uf_find(uint64_t *parent, uint64_t x) {
     return x;
 }
 
-static void uf_union(uint64_t *parent, uint8_t *rank, uint64_t a, uint64_t b) {
-    uint64_t ra = uf_find(parent, a);
-    uint64_t rb = uf_find(parent, b);
-    if (ra == rb) return;
-    if (rank[ra] < rank[rb]) {
-        parent[ra] = rb;
-    } else if (rank[ra] > rank[rb]) {
-        parent[rb] = ra;
-    } else {
-        parent[rb] = ra;
-        rank[ra]++;
+static double dot_f64(const double *restrict a, const double *restrict b, uint64_t n) {
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+    double s4 = 0.0, s5 = 0.0, s6 = 0.0, s7 = 0.0;
+    uint64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        s0 += a[i + 0] * b[i + 0];
+        s1 += a[i + 1] * b[i + 1];
+        s2 += a[i + 2] * b[i + 2];
+        s3 += a[i + 3] * b[i + 3];
+        s4 += a[i + 4] * b[i + 4];
+        s5 += a[i + 5] * b[i + 5];
+        s6 += a[i + 6] * b[i + 6];
+        s7 += a[i + 7] * b[i + 7];
+    }
+    double s = ((s0 + s2) + (s4 + s6)) + ((s1 + s3) + (s5 + s7));
+    for (; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+
+static void axpy_neg(double *restrict dst, const double *restrict src, uint64_t n, double alpha) {
+    for (uint64_t i = 0; i < n; i++) {
+        dst[i] -= alpha * src[i];
     }
 }
 
-static void invert_matrix(const double *a, double *inv, uint64_t k) {
+static void mul_inplace(double *restrict dst, const double *restrict src, uint64_t n) {
+    for (uint64_t i = 0; i < n; i++) {
+        dst[i] *= src[i];
+    }
+}
+
+static void scatter_add(
+    const double *restrict src,
+    uint64_t n,
+    const uint32_t *restrict ids,
+    double *restrict dst
+) {
+    for (uint64_t i = 0; i < n; i++) {
+        dst[ids[i]] += src[i];
+    }
+}
+
+static void invert_matrix(const double *restrict a, double *restrict inv, uint64_t k) {
     double *aug = (double *)xmalloc(k * (2 * k) * sizeof(double));
     for (uint64_t i = 0; i < k; i++) {
         for (uint64_t j = 0; j < k; j++) {
@@ -97,7 +128,13 @@ static void invert_matrix(const double *a, double *inv, uint64_t k) {
     free(aug);
 }
 
-static void sandwich(const double *bread, const double *meat, double *out, double scale, uint64_t k) {
+static void sandwich_diag(
+    const double *restrict bread,
+    const double *restrict meat,
+    double *restrict out_se,
+    double scale,
+    uint64_t k
+) {
     double *tmp = (double *)xcalloc(k * k, sizeof(double));
     for (uint64_t i = 0; i < k; i++) {
         for (uint64_t l = 0; l < k; l++) {
@@ -108,30 +145,28 @@ static void sandwich(const double *bread, const double *meat, double *out, doubl
         }
     }
     for (uint64_t i = 0; i < k; i++) {
-        for (uint64_t j = 0; j < k; j++) {
-            double s = 0.0;
-            for (uint64_t l = 0; l < k; l++) {
-                s += tmp[i * k + l] * bread[l * k + j];
-            }
-            out[i * k + j] = scale * s;
+        double s = 0.0;
+        for (uint64_t l = 0; l < k; l++) {
+            s += tmp[i * k + l] * bread[l * k + i];
         }
+        out_se[i] = sqrt(scale * s);
     }
     free(tmp);
 }
 
 static int demean_column(
-    double *v,
+    double *restrict v,
     uint64_t n,
-    const uint32_t *fe1,
-    const uint32_t *fe2,
+    const uint32_t *restrict fe1,
+    const uint32_t *restrict fe2,
     uint64_t g1,
     uint64_t g2,
-    const double *inv_cnt1,
-    const double *inv_cnt2,
-    double *buf1,
-    double *buf2
+    const double *restrict inv_cnt1,
+    const double *restrict inv_cnt2,
+    double *restrict buf1,
+    double *restrict buf2
 ) {
-    double tol = MAP_TOL;
+    const double tol = MAP_TOL;
     int iter = 0;
     for (iter = 1; iter <= MAP_MAX_ITERS; iter++) {
         memset(buf1, 0, g1 * sizeof(double));
@@ -168,32 +203,6 @@ static int demean_column(
     return iter;
 }
 
-static uint64_t remap_ids(
-    uint32_t *ids,
-    uint64_t n,
-    uint64_t g_max,
-    uint64_t *out_counts
-) {
-    int64_t *map = (int64_t *)xmalloc(g_max * sizeof(int64_t));
-    for (uint64_t g = 0; g < g_max; g++) map[g] = -1;
-
-    uint64_t next_id = 0;
-    for (uint64_t i = 0; i < n; i++) {
-        uint32_t orig = ids[i];
-        if (orig >= g_max) die("FE/cluster id out of range");
-        int64_t m = map[orig];
-        if (m < 0) {
-            m = (int64_t)next_id++;
-            map[orig] = m;
-            out_counts[m] = 0;
-        }
-        ids[i] = (uint32_t)m;
-        out_counts[m]++;
-    }
-    free(map);
-    return next_id;
-}
-
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "Usage: %s <input.bin>\n", argv[0]);
@@ -201,21 +210,21 @@ int main(int argc, char **argv) {
     }
 
     const char *path = argv[1];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) die("open failed");
+
     struct stat st;
-    if (stat(path, &st) != 0) die("stat failed");
+    if (fstat(fd, &st) != 0) die("fstat failed");
     uint64_t file_size = (uint64_t)st.st_size;
     if (file_size < HDR_SIZE) die("file too small");
 
-    FILE *fp = fopen(path, "rb");
-    if (!fp) die("fopen failed");
+    const uint8_t *mapped = (const uint8_t *)mmap(NULL, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (mapped == MAP_FAILED) die("mmap failed");
 
-    uint8_t *raw = (uint8_t *)xmalloc(file_size);
-    if (fread(raw, 1, file_size, fp) != file_size) die("fread failed");
-    fclose(fp);
-
-    if (memcmp(raw, "C2SHDF01", 8) != 0) die("invalid magic");
+    if (memcmp(mapped, "C2SHDF01", 8) != 0) die("invalid magic");
     uint64_t hdr[5];
-    memcpy(hdr, raw + 8, 5 * sizeof(uint64_t));
+    memcpy(hdr, mapped + 8, 5 * sizeof(uint64_t));
     uint64_t n = hdr[0];
     uint64_t k = hdr[1];
     uint64_t g1_in = hdr[2];
@@ -226,45 +235,35 @@ int main(int argc, char **argv) {
     if (file_size != expected) die("file size mismatch");
 
     size_t off = HDR_SIZE;
-    double *y = (double *)xmalloc(n * sizeof(double));
-    memcpy(y, raw + off, n * sizeof(double));
+    const double *in_y = (const double *)(mapped + off);
     off += n * sizeof(double);
-
-    double *x = (double *)xmalloc(k * n * sizeof(double));
-    memcpy(x, raw + off, k * n * sizeof(double));
+    const double *in_x = (const double *)(mapped + off);
     off += k * n * sizeof(double);
-
-    uint32_t *fe1 = (uint32_t *)xmalloc(n * sizeof(uint32_t));
-    memcpy(fe1, raw + off, n * sizeof(uint32_t));
+    const uint32_t *in_fe1 = (const uint32_t *)(mapped + off);
     off += n * sizeof(uint32_t);
-
-    uint32_t *fe2 = (uint32_t *)xmalloc(n * sizeof(uint32_t));
-    memcpy(fe2, raw + off, n * sizeof(uint32_t));
+    const uint32_t *in_fe2 = (const uint32_t *)(mapped + off);
     off += n * sizeof(uint32_t);
-
-    uint32_t *cl = (uint32_t *)xmalloc(n * sizeof(uint32_t));
-    memcpy(cl, raw + off, n * sizeof(uint32_t));
-    free(raw);
+    const uint32_t *in_cl = (const uint32_t *)(mapped + off);
 
     /* Iterative cascading singleton dropping */
     uint8_t *active = (uint8_t *)xmalloc(n);
     memset(active, 1, n);
-    uint64_t *cnt1_raw = (uint64_t *)xmalloc(g1_in * sizeof(uint64_t));
-    uint64_t *cnt2_raw = (uint64_t *)xmalloc(g2_in * sizeof(uint64_t));
+    uint32_t *cnt1 = (uint32_t *)xmalloc(g1_in * sizeof(uint32_t));
+    uint32_t *cnt2 = (uint32_t *)xmalloc(g2_in * sizeof(uint32_t));
 
     uint64_t n_eff = n;
     for (;;) {
-        memset(cnt1_raw, 0, g1_in * sizeof(uint64_t));
-        memset(cnt2_raw, 0, g2_in * sizeof(uint64_t));
+        memset(cnt1, 0, g1_in * sizeof(uint32_t));
+        memset(cnt2, 0, g2_in * sizeof(uint32_t));
         for (uint64_t i = 0; i < n; i++) {
             if (!active[i]) continue;
-            cnt1_raw[fe1[i]]++;
-            cnt2_raw[fe2[i]]++;
+            cnt1[in_fe1[i]]++;
+            cnt2[in_fe2[i]]++;
         }
         uint64_t dropped = 0;
         for (uint64_t i = 0; i < n; i++) {
             if (!active[i]) continue;
-            if (cnt1_raw[fe1[i]] <= 1 || cnt2_raw[fe2[i]] <= 1) {
+            if (cnt1[in_fe1[i]] <= 1 || cnt2[in_fe2[i]] <= 1) {
                 active[i] = 0;
                 dropped++;
             }
@@ -272,94 +271,151 @@ int main(int argc, char **argv) {
         n_eff -= dropped;
         if (dropped == 0) break;
     }
-    free(cnt1_raw);
-    free(cnt2_raw);
 
     uint64_t n_dropped = n - n_eff;
     if (n_eff == 0) die("all observations dropped as singletons");
 
-    /* Compact active rows in place if any were dropped */
-    if (n_dropped > 0) {
+    /* Copy active y & X once; zero-copy FE/cluster arrays when no singletons dropped */
+    double *y = (double *)xmalloc(n_eff * sizeof(double));
+    double *x = (double *)xmalloc(k * n_eff * sizeof(double));
+    uint32_t *fe1_own = NULL;
+    uint32_t *fe2_own = NULL;
+    uint32_t *cl_own = NULL;
+    const uint32_t *fe1 = in_fe1;
+    const uint32_t *fe2 = in_fe2;
+    const uint32_t *cl = in_cl;
+    uint32_t *cnt_cl = (uint32_t *)xcalloc(gcl_in, sizeof(uint32_t));
+
+    double y_sum = 0.0;
+    if (n_dropped == 0) {
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        uint64_t i = 0;
+        for (; i + 4 <= n_eff; i += 4) {
+            double v0 = in_y[i + 0], v1 = in_y[i + 1], v2 = in_y[i + 2], v3 = in_y[i + 3];
+            y[i + 0] = v0;
+            y[i + 1] = v1;
+            y[i + 2] = v2;
+            y[i + 3] = v3;
+            s0 += v0;
+            s1 += v1;
+            s2 += v2;
+            s3 += v3;
+        }
+        y_sum = (s0 + s2) + (s1 + s3);
+        for (; i < n_eff; i++) {
+            double vi = in_y[i];
+            y[i] = vi;
+            y_sum += vi;
+        }
+        for (uint64_t r = 0; r < n_eff; r++) cnt_cl[in_cl[r]]++;
+        memcpy(x, in_x, k * n_eff * sizeof(double));
+    } else {
+        fe1_own = (uint32_t *)xmalloc(n_eff * sizeof(uint32_t));
+        fe2_own = (uint32_t *)xmalloc(n_eff * sizeof(uint32_t));
+        cl_own = (uint32_t *)xmalloc(n_eff * sizeof(uint32_t));
         uint64_t w = 0;
         for (uint64_t i = 0; i < n; i++) {
             if (!active[i]) continue;
-            if (w != i) {
-                y[w] = y[i];
-                fe1[w] = fe1[i];
-                fe2[w] = fe2[i];
-                cl[w] = cl[i];
-            }
+            double yi = in_y[i];
+            y[w] = yi;
+            y_sum += yi;
+            fe1_own[w] = in_fe1[i];
+            fe2_own[w] = in_fe2[i];
+            uint32_t ci = in_cl[i];
+            cl_own[w] = ci;
+            cnt_cl[ci]++;
             w++;
         }
-        double *x_compact = (double *)xmalloc(k * n_eff * sizeof(double));
         for (uint64_t j = 0; j < k; j++) {
-            double *src = x + j * n;
-            double *dst = x_compact + j * n_eff;
+            const double *src = in_x + j * n;
+            double *dst = x + j * n_eff;
             uint64_t wj = 0;
             for (uint64_t i = 0; i < n; i++) {
                 if (active[i]) dst[wj++] = src[i];
             }
         }
-        free(x);
-        x = x_compact;
+        fe1 = fe1_own;
+        fe2 = fe2_own;
+        cl = cl_own;
     }
     free(active);
 
-    /* Remap active FE1, FE2, and cluster ids to dense [0..G_act-1] */
-    uint64_t *cnt1 = (uint64_t *)xmalloc(g1_in * sizeof(uint64_t));
-    uint64_t *cnt2 = (uint64_t *)xmalloc(g2_in * sizeof(uint64_t));
-    uint64_t *cnt_cl = (uint64_t *)xmalloc(gcl_in * sizeof(uint64_t));
-
-    uint64_t g1_act = remap_ids(fe1, n_eff, g1_in, cnt1);
-    uint64_t g2_act = remap_ids(fe2, n_eff, g2_in, cnt2);
-    uint64_t gcl_act = remap_ids(cl, n_eff, gcl_in, cnt_cl);
+    /* Active group counts and precomputed inverse FE counts */
+    double *inv_cnt1 = (double *)xmalloc(g1_in * sizeof(double));
+    double *inv_cnt2 = (double *)xmalloc(g2_in * sizeof(double));
+    uint64_t g1_act = 0, g2_act = 0, gcl_act = 0;
+    for (uint64_t g = 0; g < g1_in; g++) {
+        if (cnt1[g]) {
+            g1_act++;
+            inv_cnt1[g] = 1.0 / (double)cnt1[g];
+        } else {
+            inv_cnt1[g] = 0.0;
+        }
+    }
+    for (uint64_t g = 0; g < g2_in; g++) {
+        if (cnt2[g]) {
+            g2_act++;
+            inv_cnt2[g] = 1.0 / (double)cnt2[g];
+        } else {
+            inv_cnt2[g] = 0.0;
+        }
+    }
+    for (uint64_t g = 0; g < gcl_in; g++) {
+        if (cnt_cl[g]) gcl_act++;
+    }
     free(cnt_cl);
 
-    /* Exact bipartite connected components via Union-Find */
-    uint64_t total_nodes = g1_act + g2_act;
-    uint64_t *parent = (uint64_t *)xmalloc(total_nodes * sizeof(uint64_t));
-    uint8_t *rank = (uint8_t *)xcalloc(total_nodes, 1);
-    for (uint64_t i = 0; i < total_nodes; i++) parent[i] = i;
+    /* Exact bipartite connected components via Union-Find (path halving) */
+    uint64_t total_nodes = g1_in + g2_in;
+    uint32_t *parent = (uint32_t *)xmalloc(total_nodes * sizeof(uint32_t));
+    for (uint64_t i = 0; i < total_nodes; i++) parent[i] = (uint32_t)i;
     for (uint64_t i = 0; i < n_eff; i++) {
-        uf_union(parent, rank, fe1[i], g1_act + fe2[i]);
+        uint32_t ru = uf_find(parent, fe1[i]);
+        uint32_t rv = uf_find(parent, (uint32_t)g1_in + fe2[i]);
+        if (ru != rv) parent[ru] = rv;
     }
     uint64_t n_comp = 0;
-    for (uint64_t i = 0; i < total_nodes; i++) {
-        if (parent[i] == i) n_comp++;
+    for (uint64_t g = 0; g < g1_in; g++) {
+        if (cnt1[g] && parent[g] == (uint32_t)g) n_comp++;
+    }
+    for (uint64_t g = 0; g < g2_in; g++) {
+        uint32_t node = (uint32_t)(g1_in + g);
+        if (cnt2[g] && parent[node] == node) n_comp++;
     }
     free(parent);
-    free(rank);
+    free(cnt1);
+    free(cnt2);
 
     uint64_t df_a = g1_act + g2_act - n_comp;
 
     /* Nested-FE detection inside CRV1 cluster */
-    int64_t *fe1_cl = (int64_t *)xmalloc(g1_act * sizeof(int64_t));
-    for (uint64_t g = 0; g < g1_act; g++) fe1_cl[g] = -1;
+    uint32_t *seen1 = (uint32_t *)xmalloc(g1_in * sizeof(uint32_t));
+    memset(seen1, 0xFF, g1_in * sizeof(uint32_t));
     int fe1_nested = 1;
     for (uint64_t i = 0; i < n_eff; i++) {
         uint32_t f = fe1[i];
-        int64_t c = (int64_t)cl[i];
-        if (fe1_cl[f] == -1) fe1_cl[f] = c;
-        else if (fe1_cl[f] != c) {
+        uint32_t c = cl[i];
+        if (seen1[f] == 0xFFFFFFFFu) seen1[f] = c;
+        else if (seen1[f] != c) {
             fe1_nested = 0;
             break;
         }
     }
-    free(fe1_cl);
+    free(seen1);
 
-    int64_t *fe2_cl = (int64_t *)xmalloc(g2_act * sizeof(int64_t));
-    for (uint64_t g = 0; g < g2_act; g++) fe2_cl[g] = -1;
+    uint32_t *seen2 = (uint32_t *)xmalloc(g2_in * sizeof(uint32_t));
+    memset(seen2, 0xFF, g2_in * sizeof(uint32_t));
     int fe2_nested = 1;
     for (uint64_t i = 0; i < n_eff; i++) {
         uint32_t f = fe2[i];
-        int64_t c = (int64_t)cl[i];
-        if (fe2_cl[f] == -1) fe2_cl[f] = c;
-        else if (fe2_cl[f] != c) {
+        uint32_t c = cl[i];
+        if (seen2[f] == 0xFFFFFFFFu) seen2[f] = c;
+        else if (seen2[f] != c) {
             fe2_nested = 0;
             break;
         }
     }
-    free(fe2_cl);
+    free(seen2);
 
     uint64_t df_a_non_nested = df_a;
     if (fe1_nested && fe2_nested) {
@@ -371,31 +427,38 @@ int main(int argc, char **argv) {
     }
 
     /* Precompute total sum of squares of original active y before demeaning */
-    double y_sum = 0.0;
-    for (uint64_t i = 0; i < n_eff; i++) y_sum += y[i];
     double y_mean = y_sum / (double)n_eff;
-    double sst = 0.0;
-    for (uint64_t i = 0; i < n_eff; i++) {
-        double d = y[i] - y_mean;
+    double t0 = 0.0, t1 = 0.0, t2 = 0.0, t3 = 0.0;
+    double t4 = 0.0, t5 = 0.0, t6 = 0.0, t7 = 0.0;
+    uint64_t ti = 0;
+    for (; ti + 8 <= n_eff; ti += 8) {
+        double d0 = y[ti + 0] - y_mean, d1 = y[ti + 1] - y_mean;
+        double d2 = y[ti + 2] - y_mean, d3 = y[ti + 3] - y_mean;
+        double d4 = y[ti + 4] - y_mean, d5 = y[ti + 5] - y_mean;
+        double d6 = y[ti + 6] - y_mean, d7 = y[ti + 7] - y_mean;
+        t0 += d0 * d0;
+        t1 += d1 * d1;
+        t2 += d2 * d2;
+        t3 += d3 * d3;
+        t4 += d4 * d4;
+        t5 += d5 * d5;
+        t6 += d6 * d6;
+        t7 += d7 * d7;
+    }
+    double sst = ((t0 + t2) + (t4 + t6)) + ((t1 + t3) + (t5 + t7));
+    for (; ti < n_eff; ti++) {
+        double d = y[ti] - y_mean;
         sst += d * d;
     }
 
-    /* Precompute inverse FE counts */
-    double *inv_cnt1 = (double *)xmalloc(g1_act * sizeof(double));
-    double *inv_cnt2 = (double *)xmalloc(g2_act * sizeof(double));
-    for (uint64_t g = 0; g < g1_act; g++) inv_cnt1[g] = 1.0 / (double)cnt1[g];
-    for (uint64_t g = 0; g < g2_act; g++) inv_cnt2[g] = 1.0 / (double)cnt2[g];
-    free(cnt1);
-    free(cnt2);
+    /* Demean y and X via Method of Alternating Projections (column-outer for L2 residency) */
+    double *buf1 = (double *)xmalloc(g1_in * sizeof(double));
+    double *buf2 = (double *)xmalloc(g2_in * sizeof(double));
 
-    /* Demean y and X via Method of Alternating Projections */
-    double *buf1 = (double *)xmalloc(g1_act * sizeof(double));
-    double *buf2 = (double *)xmalloc(g2_act * sizeof(double));
-
-    int max_iters = demean_column(y, n_eff, fe1, fe2, g1_act, g2_act, inv_cnt1, inv_cnt2, buf1, buf2);
+    int max_iters = demean_column(y, n_eff, fe1, fe2, g1_in, g2_in, inv_cnt1, inv_cnt2, buf1, buf2);
     for (uint64_t j = 0; j < k; j++) {
         int it = demean_column(
-            x + j * n_eff, n_eff, fe1, fe2, g1_act, g2_act, inv_cnt1, inv_cnt2, buf1, buf2
+            x + j * n_eff, n_eff, fe1, fe2, g1_in, g2_in, inv_cnt1, inv_cnt2, buf1, buf2
         );
         if (it > max_iters) max_iters = it;
     }
@@ -403,21 +466,18 @@ int main(int argc, char **argv) {
     free(buf2);
     free(inv_cnt1);
     free(inv_cnt2);
-    free(fe1);
-    free(fe2);
+    free(fe1_own);
+    free(fe2_own);
 
-    /* Compute X'X and X'y */
+    /* Compute X'X and X'y via strict IEEE-754 multi-accumulator dot products */
     double *xtx = (double *)xcalloc(k * k, sizeof(double));
     double *xty = (double *)xcalloc(k, sizeof(double));
     for (uint64_t a = 0; a < k; a++) {
         const double *xa = x + a * n_eff;
-        double sy = 0.0;
-        for (uint64_t i = 0; i < n_eff; i++) sy += xa[i] * y[i];
-        xty[a] = sy;
+        xty[a] = dot_f64(xa, y, n_eff);
         for (uint64_t b = a; b < k; b++) {
             const double *xb = x + b * n_eff;
-            double s = 0.0;
-            for (uint64_t i = 0; i < n_eff; i++) s += xa[i] * xb[i];
+            double s = dot_f64(xa, xb, n_eff);
             xtx[a * k + b] = s;
             xtx[b * k + a] = s;
         }
@@ -435,20 +495,21 @@ int main(int argc, char **argv) {
     }
     free(xty);
 
-    /* Compute residuals, SST_within, RSS, HC1 meat, and CRV1 cluster scores */
-    double *resid = (double *)xmalloc(n_eff * sizeof(double));
-    double sst_within = 0.0;
-    double rss = 0.0;
-    for (uint64_t i = 0; i < n_eff; i++) {
-        double yi = y[i];
-        sst_within += yi * yi;
-        double yhat = 0.0;
-        for (uint64_t j = 0; j < k; j++) yhat += x[j * n_eff + i] * beta[j];
-        double ei = yi - yhat;
-        resid[i] = ei;
-        rss += ei * ei;
+    /* Streaming residuals (in-place in y), SST_within, RSS, HC1 meat, and CRV1 scores */
+    double sst_within = dot_f64(y, y, n_eff);
+    for (uint64_t j = 0; j < k; j++) {
+        axpy_neg(y, x + j * n_eff, n_eff, beta[j]);
+    }
+    double rss = dot_f64(y, y, n_eff);
+
+    double *scores = (double *)xcalloc(k * gcl_in, sizeof(double));
+    for (uint64_t j = 0; j < k; j++) {
+        double *xj = x + j * n_eff;
+        mul_inplace(xj, y, n_eff);
+        scatter_add(xj, n_eff, cl, scores + j * gcl_in);
     }
     free(y);
+    free(cl_own);
 
     double r2_full = (sst > 0.0) ? (1.0 - rss / sst) : 0.0;
     double r2_within = (sst_within > 0.0) ? (1.0 - rss / sst_within) : 0.0;
@@ -461,74 +522,50 @@ int main(int argc, char **argv) {
         se_iid[j] = sqrt(s2 * xtx_inv[j * k + j]);
     }
 
-    /* HC1 SEs */
+    /* HC1 SEs: meat_hc1 = (e*X)'(e*X) */
     double *meat_hc1 = (double *)xcalloc(k * k, sizeof(double));
     for (uint64_t a = 0; a < k; a++) {
-        const double *xa = x + a * n_eff;
+        const double *exa = x + a * n_eff;
         for (uint64_t b = a; b < k; b++) {
-            const double *xb = x + b * n_eff;
-            double s = 0.0;
-            for (uint64_t i = 0; i < n_eff; i++) {
-                double ei = resid[i];
-                s += (ei * ei) * xa[i] * xb[i];
-            }
+            const double *exb = x + b * n_eff;
+            double s = dot_f64(exa, exb, n_eff);
             meat_hc1[a * k + b] = s;
             meat_hc1[b * k + a] = s;
         }
     }
-    double hc1_scale = (double)n_eff / dof_resid;
-    double *v_hc1 = (double *)xmalloc(k * k * sizeof(double));
-    sandwich(xtx_inv, meat_hc1, v_hc1, hc1_scale, k);
-    free(meat_hc1);
-    double *se_hc1 = (double *)xmalloc(k * sizeof(double));
-    for (uint64_t j = 0; j < k; j++) {
-        se_hc1[j] = sqrt(v_hc1[j * k + j]);
-    }
-    free(v_hc1);
-
-    /* CRV1 SEs */
-    double *scores = (double *)xcalloc(gcl_act * k, sizeof(double));
-    for (uint64_t j = 0; j < k; j++) {
-        const double *xj = x + j * n_eff;
-        for (uint64_t i = 0; i < n_eff; i++) {
-            scores[(uint64_t)cl[i] * k + j] += xj[i] * resid[i];
-        }
-    }
     free(x);
-    free(resid);
-    free(cl);
 
+    double hc1_scale = (double)n_eff / dof_resid;
+    double *se_hc1 = (double *)xmalloc(k * sizeof(double));
+    sandwich_diag(xtx_inv, meat_hc1, se_hc1, hc1_scale, k);
+    free(meat_hc1);
+
+    /* CRV1 SEs: meat_crv = U'U on column-major scores[K][G_cl] */
     double *meat_crv = (double *)xcalloc(k * k, sizeof(double));
-    for (uint64_t g = 0; g < gcl_act; g++) {
-        const double *sg = scores + g * k;
-        for (uint64_t a = 0; a < k; a++) {
-            double sa = sg[a];
-            for (uint64_t b = a; b < k; b++) {
-                meat_crv[a * k + b] += sa * sg[b];
-            }
-        }
-    }
     for (uint64_t a = 0; a < k; a++) {
-        for (uint64_t b = 0; b < a; b++) {
-            meat_crv[a * k + b] = meat_crv[b * k + a];
+        const double *sa = scores + a * gcl_in;
+        for (uint64_t b = a; b < k; b++) {
+            const double *sb = scores + b * gcl_in;
+            double s = dot_f64(sa, sb, gcl_in);
+            meat_crv[a * k + b] = s;
+            meat_crv[b * k + a] = s;
         }
     }
     free(scores);
 
     double dof_crv = (double)n_eff - (double)k - (double)df_a_non_nested;
     double ssc_crv = ((double)(n_eff - 1) / dof_crv) * ((double)gcl_act / (double)(gcl_act - 1));
-    double *v_crv = (double *)xmalloc(k * k * sizeof(double));
-    sandwich(xtx_inv, meat_crv, v_crv, ssc_crv, k);
+    double *se_crv1 = (double *)xmalloc(k * sizeof(double));
+    sandwich_diag(xtx_inv, meat_crv, se_crv1, ssc_crv, k);
     free(meat_crv);
     free(xtx_inv);
 
-    double *se_crv1 = (double *)xmalloc(k * sizeof(double));
     double *tstat_crv1 = (double *)xmalloc(k * sizeof(double));
     for (uint64_t j = 0; j < k; j++) {
-        se_crv1[j] = sqrt(v_crv[j * k + j]);
         tstat_crv1[j] = beta[j] / se_crv1[j];
     }
-    free(v_crv);
+
+    munmap((void *)mapped, file_size);
 
     /* Output identical KEY=VALUE lines */
     printf("N_INPUT=%llu\n", (unsigned long long)n);

@@ -267,6 +267,41 @@ class Arm64Asm:
         w = 0xA8C00000 | (imm7 << 15) | (_check_reg(rt2) << 10) | (_check_reg(rn) << 5) | _check_reg(rt1)
         self.emit(w)
 
+    def ldp_w(self, wt1: int, wt2: int, rn: int, simm_bytes: int = 0) -> None:
+        """LDP Wt1, Wt2, [Xn, #simm] (signed offset pair load of two uint32 values)."""
+        assert simm_bytes % 4 == 0 and -256 <= simm_bytes <= 252
+        imm7 = (simm_bytes // 4) & 0x7F
+        w = 0x29400000 | (imm7 << 15) | (_check_reg(wt2) << 10) | (_check_reg(rn) << 5) | _check_reg(wt1)
+        self.emit(w)
+
+    def ldp_d(self, dt1: int, dt2: int, rn: int, simm_bytes: int = 0) -> None:
+        """LDP Dt1, Dt2, [Xn, #simm] (signed offset pair load of two FP64 scalars)."""
+        assert simm_bytes % 8 == 0 and -512 <= simm_bytes <= 504
+        imm7 = (simm_bytes // 8) & 0x7F
+        w = 0x6D400000 | (imm7 << 15) | (_check_reg(dt2) << 10) | (_check_reg(rn) << 5) | _check_reg(dt1)
+        self.emit(w)
+
+    def stp_d(self, dt1: int, dt2: int, rn: int, simm_bytes: int = 0) -> None:
+        """STP Dt1, Dt2, [Xn, #simm] (signed offset pair store of two FP64 scalars)."""
+        assert simm_bytes % 8 == 0 and -512 <= simm_bytes <= 504
+        imm7 = (simm_bytes // 8) & 0x7F
+        w = 0x6D000000 | (imm7 << 15) | (_check_reg(dt2) << 10) | (_check_reg(rn) << 5) | _check_reg(dt1)
+        self.emit(w)
+
+    def ldp_q(self, qt1: int, qt2: int, rn: int, simm_bytes: int = 0) -> None:
+        """LDP Qt1, Qt2, [Xn, #simm] (signed offset pair load of two 128-bit NEON vectors)."""
+        assert simm_bytes % 16 == 0 and -1024 <= simm_bytes <= 1008
+        imm7 = (simm_bytes // 16) & 0x7F
+        w = 0xAD400000 | (imm7 << 15) | (_check_reg(qt2) << 10) | (_check_reg(rn) << 5) | _check_reg(qt1)
+        self.emit(w)
+
+    def stp_q(self, qt1: int, qt2: int, rn: int, simm_bytes: int = 0) -> None:
+        """STP Qt1, Qt2, [Xn, #simm] (signed offset pair store of two 128-bit NEON vectors)."""
+        assert simm_bytes % 16 == 0 and -1024 <= simm_bytes <= 1008
+        imm7 = (simm_bytes // 16) & 0x7F
+        w = 0xAD000000 | (imm7 << 15) | (_check_reg(qt2) << 10) | (_check_reg(rn) << 5) | _check_reg(qt1)
+        self.emit(w)
+
     def ldr_d(self, dt: int, rn: int, imm_bytes: int = 0) -> None:
         """LDR Dt, [Xn, #imm] (64-bit FP64 scalar load)."""
         assert imm_bytes >= 0 and imm_bytes % 8 == 0 and (imm_bytes // 8) < 4096
@@ -416,6 +451,10 @@ class Arm64Asm:
     def fneg_d(self, dd: int, dn: int) -> None:
         self.emit(0x1E614000 | (_check_reg(dn) << 5) | _check_reg(dd))
 
+    def fmaxnm_d(self, dd: int, dn: int, dm: int) -> None:
+        """FMAXNM Dd, Dn, Dm (IEEE-754 branchless FP64 maximum number)."""
+        self.emit(0x1E606800 | (_check_reg(dm) << 16) | (_check_reg(dn) << 5) | _check_reg(dd))
+
     def fcmp_d(self, dn: int, dm: int) -> None:
         self.emit(0x1E602000 | (_check_reg(dm) << 16) | (_check_reg(dn) << 5))
 
@@ -424,8 +463,12 @@ class Arm64Asm:
 
     # ---------------- NEON 128-bit FP64 SIMD (2x double per vector register) ----------------
 
+    def movi_2d_zero(self, vd: int) -> None:
+        """MOVI Vd.2D, #0 (Apple Silicon zero-idiom 128-bit NEON register clear)."""
+        self.emit(0x6F00E400 | _check_reg(vd))
+
     def eor_v16b(self, vd: int, vn: int, vm: int) -> None:
-        """EOR Vd.16B, Vn.16B, Vm.16B (zero a 128-bit NEON register with vd==vn==vm)."""
+        """EOR Vd.16B, Vn.16B, Vm.16B (128-bit bitwise XOR; NOT a zero-idiom on Apple Silicon)."""
         self.emit(0x6E201C00 | (_check_reg(vm) << 16) | (_check_reg(vn) << 5) | _check_reg(vd))
 
     def dup_2d_elem0(self, vd: int, vn: int) -> None:
@@ -451,6 +494,10 @@ class Arm64Asm:
     def fmla_2d(self, vd: int, vn: int, vm: int) -> None:
         """FMLA Vd.2D, Vn.2D, Vm.2D (2-wide FP64 SIMD fused multiply-accumulate)."""
         self.emit(0x4E60CC00 | (_check_reg(vm) << 16) | (_check_reg(vn) << 5) | _check_reg(vd))
+
+    def fmls_2d(self, vd: int, vn: int, vm: int) -> None:
+        """FMLS Vd.2D, Vn.2D, Vm.2D (2-wide FP64 SIMD fused multiply-subtract)."""
+        self.emit(0x4EE0CC00 | (_check_reg(vm) << 16) | (_check_reg(vn) << 5) | _check_reg(vd))
 
     def fsqrt_2d(self, vd: int, vn: int) -> None:
         """FSQRT Vd.2D, Vn.2D"""

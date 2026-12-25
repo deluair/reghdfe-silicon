@@ -66,6 +66,11 @@ def _build_full_isa_sample(out_path: pathlib.Path) -> dict:
     asm.strb_post(2, 19, 1)
     asm.stp_pre(FP, LR, SP, -16)
     asm.ldp_post(FP, LR, SP, 16)
+    asm.ldp_w(3, 4, 19, 8)
+    asm.ldp_d(1, 2, 19, 16)
+    asm.stp_d(1, 2, 19, 32)
+    asm.ldp_q(2, 3, 19, 32)
+    asm.stp_q(2, 3, 19, 64)
 
     # 32-bit uint32 & indexed uint8 loads/stores
     asm.ldr_w(3, 19, 4)
@@ -99,6 +104,7 @@ def _build_full_isa_sample(out_path: pathlib.Path) -> dict:
     asm.fsqrt_d(6, 4)
     asm.fabs_d(7, 5)
     asm.fneg_d(8, 6)
+    asm.fmaxnm_d(8, 7, 8)
     asm.fcmp_d(7, 8)
     asm.fcmp_d_zero(0)
 
@@ -108,13 +114,15 @@ def _build_full_isa_sample(out_path: pathlib.Path) -> dict:
     asm.ldr_q_post(1, 19, 16)
     asm.str_q_post(1, 19, 16)
     asm.ldr_q_lit(2, "c_vec")
-    asm.eor_v16b(3, 3, 3)
+    asm.movi_2d_zero(3)
+    asm.eor_v16b(12, 0, 1)
     asm.dup_2d_elem0(4, 0)
     asm.fadd_2d(5, 0, 1)
     asm.fsub_2d(6, 5, 2)
     asm.fmul_2d(7, 6, 4)
     asm.fdiv_2d(8, 7, 2)
     asm.fmla_2d(3, 0, 1)
+    asm.fmls_2d(3, 0, 1)
     asm.fsqrt_2d(9, 8)
     asm.faddp_d(10, 3)
     asm.ins_d_from_d0(11, 1, 10)
@@ -193,7 +201,15 @@ def test_arm64_encoder_disassembles_cleanly(tmp_path: pathlib.Path) -> None:
         "ldr_q": r"^ldr\tq0, \[x19, #0x10\]",
         "str_q": r"^str\tq0, \[x19, #0x20\]",
         "dup_2d_elem0": r"^dup\.2d\tv4, v0\[0\]",
+        "ldp_w": r"^ldp\tw3, w4, \[x19, #0x8\]",
+        "ldp_d": r"^ldp\td1, d2, \[x19, #0x10\]",
+        "stp_d": r"^stp\td1, d2, \[x19, #0x20\]",
+        "ldp_q": r"^ldp\tq2, q3, \[x19, #0x20\]",
+        "stp_q": r"^stp\tq2, q3, \[x19, #0x40\]",
+        "fmaxnm_d": r"^fmaxnm\td8, d7, d8",
+        "movi_2d_zero": r"^movi\.2d\tv3, #0000000000000000",
         "fmla_2d": r"^fmla\.2d\tv3, v0, v1",
+        "fmls_2d": r"^fmls\.2d\tv3, v0, v1",
         "faddp_d": r"^faddp\.2d\td10, v3",
         "fadd_2d": r"^fadd\.2d\tv5, v0, v1",
         "fsub_2d": r"^fsub\.2d\tv6, v5, v2",
