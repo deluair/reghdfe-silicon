@@ -429,8 +429,13 @@ def main() -> None:
                     "se_crv1": [kv[f"SE_CRV1_{j}"] for j in range(wl["K"])],
                 }
 
+            wl_path = Path(wl["path"])
+            try:
+                portable_path = str(wl_path.relative_to(REPO_ROOT))
+            except ValueError:
+                portable_path = f"/tmp/{wl_path.name}"
             results_workloads[wl["name"]] = {
-                "meta": wl,
+                "meta": {**wl, "path": portable_path},
                 "implementations": cleaned,
             }
     finally:

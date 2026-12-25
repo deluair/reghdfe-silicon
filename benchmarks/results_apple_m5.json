@@ -75,7 +75,7 @@
       "meta": {
         "name": "portwatch_80k",
         "label": "IMF PortWatch 80k Panel",
-        "path": "/Users/ratna/reghdfe-silicon/data/portwatch_hdfe_80k.bin",
+        "path": "data/portwatch_hdfe_80k.bin",
         "size_bytes": 4819968,
         "N": 80332,
         "K": 5,
@@ -246,7 +246,7 @@
       "meta": {
         "name": "stress_1m_15k_fe",
         "label": "Synthetic 1M \u00d7 15k FE Panel",
-        "path": "/var/folders/s_/9l5llcz9513505rkbvt47z8w0000gn/T/c2s_hdfe_1m.bin",
+        "path": "/tmp/c2s_hdfe_1m.bin",
         "size_bytes": 60000048,
         "N": 1000000,
         "K": 5,
